@@ -23,6 +23,30 @@
 
 #pragma message("MaaUtils MAA_VERSION: " MAA_VERSION)
 
+#ifndef _WIN32
+namespace MAA_NS::time_detail
+{
+// format_now and format_now_for_filename are header-inline, so a mutex written there exists once
+// per DSO: an RTLD_LOCAL plugin would lock its own copy and still enter libc concurrently. The
+// only lock therefore lives here, in libMaaUtils, so every module sharing the library shares it.
+// tzset is inside the same lock: concurrent tzset was measured racing on the zone-name allocation,
+// and whether localtime_r alone refreshes TZ depends on the libc, so it is not relied on. This
+// serializes callers that go through MaaUtils only; a host or a third-party library that reaches
+// libc timezone state on its own bypasses the lock, and libc internals are not instrumented, so a
+// clean ThreadSanitizer run here is not proof that the whole process has no timezone race.
+// Cost is one uncontended fast-path mutex plus a cached glibc tzset per formatted timestamp.
+// The export macro is repeated on this definition because Logger.cpp does not include Time.hpp;
+// without it the definition would take the translation unit's default visibility and not export.
+extern "C" MAA_UTILS_API bool maa_utils_local_time_with_tz_refresh(const time_t* nowtime, tm* result)
+{
+    static std::mutex timezone_mutex;
+    std::lock_guard lock(timezone_mutex);
+    tzset();
+    return localtime_r(nowtime, result) != nullptr;
+}
+} // namespace MAA_NS::time_detail
+#endif
+
 MAA_LOG_NS_BEGIN
 
 constexpr separator separator::none("");
@@ -274,11 +298,15 @@ void Logger::count_and_check_flush()
 {
     static constexpr size_t kMaxCount = 1'000'000;
 
-    if (++log_count_ < kMaxCount) {
+    size_t previous = log_count_.load(std::memory_order_relaxed);
+    size_t next;
+    do {
+        next = previous + 1 == kMaxCount ? 0 : previous + 1;
+    } while (!log_count_.compare_exchange_weak(previous, next, std::memory_order_relaxed));
+
+    if (next != 0) {
         return;
     }
-
-    log_count_ = 0;
 
     internal_dbg() << kSplitLine;
     internal_dbg() << "Too many logs, flushing...";

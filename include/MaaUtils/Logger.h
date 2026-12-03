@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <future>
 
 #include "MaaUtils/LoggerUtils.h"
@@ -98,7 +99,7 @@ private:
     std::ofstream ofs_;
     std::mutex trace_mutex_;
 
-    size_t log_count_ = 0;
+    std::atomic<size_t> log_count_ { 0 };
     std::mutex cleanup_mutex_;
     std::chrono::steady_clock::time_point last_cleanup_ {};
     std::future<void> cleanup_task_;
